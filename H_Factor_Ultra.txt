@@ -1,0 +1,87 @@
+ALGORITHM H_Factor_Ultra(N):
+INPUT : Integer N >= 2
+OUTPUT: Sorted map of prime factors {(p_1, e_1), ..., (p_r, e_r)} such that Prod(p_i^e_i) = N
+
+1.  prime_factors <- empty map
+2.  // --- لایه ۱-الف: پیش‌غربال سراسری چرخ ۲۱۰ ---
+    (N_rem, small_factors) <- Layer1A_Wheel210TrialDivision(N, B_trial = min(isqrt(N), 10^6))
+    Add all (p, e) in small_factors to prime_factors
+    IF N_rem == 1 THEN RETURN prime_factors
+
+3.  worklist <- stack containing (N_rem, 1)
+
+4.  WHILE worklist is not empty:
+        (m, mult) <- worklist.pop()
+
+        // --- لایه ۰: دروازه توان کامل و اول‌سنجی ---
+        IF (r, k) <- ExactPerfectPower(m) FOUND:
+            worklist.push(r, mult * k)
+            CONTINUE
+
+        IF IsPrime_BailliePSW(m):
+            prime_factors[m] += mult
+            CONTINUE
+
+        // --- انتخاب مسیر سریع برای اعداد کوچک زیر آستانه ۷۰ بیت ---
+        bits <- bit_length(m)
+        IF bits <= 70:
+            d <- Layer1B_QuickLehmanFermat(m, K_max = 2000)
+            IF d == 1 THEN d <- Layer1C_BrentMontgomeryRho(m, max_steps = 200000)
+            IF d == 1 THEN d <- Full_F_Alg1_Deterministic(m)   // تضمین قطعی O(m^(1/3))
+            PushSplit(worklist, m, d, mult)
+            CONTINUE
+
+        // --- لایه ۱-ب: شکار آنی عوامل نزدیک به هم (T(518)) ---
+        d <- Layer1B_QuickLehmanFermat(m, K_max = 2000)
+        IF 1 < d < m:
+            PushSplit(worklist, m, d, mult)
+            CONTINUE
+
+        // --- لایه ۱-ج: رو پولارد برنت با ضرب مونتگومری (عوامل تا ~25 رقم) ---
+        rho_budget <- min(10^6, 1 << (bits / 4))
+        d <- Layer1C_BrentMontgomeryRho(m, max_steps = rho_budget)
+        IF 1 < d < m:
+            PushSplit(worklist, m, d, mult)
+            CONTINUE
+
+        // --- لایه ۲-الف: دوگانه اویلر-کاسینی p ± 1 روی چرخ ۲۱۰ (T(519)) ---
+        (B1_pm1, B2_pm1) <- Schedule_PM1(bits)
+        d <- Layer2A_DualPM1_Wheel210(m, B1_pm1, B2_pm1)
+        IF 1 < d < m:
+            PushSplit(worklist, m, d, mult)
+            CONTINUE
+
+        // --- لایه ۲-ب: منحنی بیضوی ادواردز پیچ‌خورده با بودجه‌بندی پویا ---
+        ecm_levels <- Schedule_ECM_Levels(bits) // توقف پیش از عبور هزینه از لایه ۳
+        d <- 1
+        FOR EACH (B1, B2, num_curves) IN ecm_levels:
+            d <- Layer2B_TwistedEdwardsECM(m, B1, B2, num_curves)
+            IF 1 < d < m THEN BREAK
+        IF 1 < d < m:
+            PushSplit(worklist, m, d, mult)
+            CONTINUE
+
+        // --- لایه ۳: سوئیچ خودکار غربال زیرنمایی (W210-SIQS <-> W210-GNFS) ---
+        digits <- FloorLog10_Int(m) + 1
+        IF IsSpecialForm_SNFS(m):
+            d <- Layer3B_W210_NFS(m, mode = SPECIAL)
+        ELSE IF digits <= 105:
+            d <- Layer3A_W210_SIQS(m)     // T(520) + DLP + Block Lanczos
+        ELSE:
+            d <- Layer3B_W210_NFS(m, mode = GENERAL) // T(524) + Block Wiedemann
+
+        PushSplit(worklist, m, d, mult)
+    END WHILE
+
+5.  // --- راستی‌آزمایی قطعی نهایی (Invariant Check) ---
+    ASSERT Product(p^e for (p, e) in prime_factors) == N
+    RETURN prime_factors
+
+
+PROCEDURE PushSplit(worklist, m, d, mult):
+    IF d <= 1 OR d >= m:
+        // سازوکار خروج از بن‌بست در شکست احتمالی (تکرار با پارامتر جدید یا لایه بعدی)
+        RAISE RetryWithNewSeed(m, mult)
+    g <- gcd(d, m)
+    worklist.push(g, mult)
+    worklist.push(m / g, mult)
